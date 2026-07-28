@@ -1,0 +1,10 @@
+*.iml
+.gradle
+.idea
+build
+local.properties
+ExamIA.apk
+examia.desktop
+ExamIA-Android/
+app/build/
+app/release/

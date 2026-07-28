@@ -335,12 +335,19 @@
       </div>
       <div class="field">
         <label>Tipo de respuesta esperada</label>
-        <select id="q-type">
+        <select id="q-type" onchange="checkQType()">
           <option value="abierta">Respuesta abierta (desarrollo)</option>
           <option value="numerica">Numérica / Cálculo</option>
           <option value="conceptual">Definición / Concepto</option>
           <option value="analisis">Análisis / Opinión</option>
+          <option value="seleccion_multiple">Selección Múltiple (A, B, C, D)</option>
+          <option value="encuesta">Encuesta / Opinión</option>
+          <option value="informacion">Pregunta de Información</option>
         </select>
+      </div>
+      <div class="field" id="q-options-field" style="display:none;">
+        <label>Opciones (separadas por coma)</label>
+        <input type="text" id="q-options" placeholder="Ej: A) Opción 1, B) Opción 2, C) Opción 3, D) Opción 4">
       </div>
       <div class="field">
         <label>Clave de calificación (Opcional)</label>
@@ -382,6 +389,21 @@
     <button class="btn btn-success btn-block" onclick="exportExcel()">
       📥 Exportar a Excel
     </button>
+    <div class="card" style="margin-top:16px; border-color:var(--danger);">
+      <div class="card-title" style="color:var(--danger);">⚙️ Gestión de Base de Datos y Estudiantes</div>
+      <p style="font-size:13px; color:var(--muted); margin-bottom:12px;">Herramientas para eliminar estudiantes de la base de datos, borrar historial o vaciar la base de datos completa.</p>
+      <div class="field">
+        <label>Eliminar estudiante específico</label>
+        <div style="display:flex; gap:8px;">
+          <input type="text" id="del-student-name" placeholder="Nombre completo del estudiante" style="flex:1;">
+          <button class="btn btn-danger btn-sm" onclick="teacherDeleteStudentByName()">Borrar Estudiante</button>
+        </div>
+      </div>
+      <div class="btn-row" style="margin-top:12px;">
+        <button class="btn btn-warn btn-sm" onclick="teacherClearHistory()">🗑️ Borrar Historial</button>
+        <button class="btn btn-danger btn-sm" onclick="teacherClearDatabase()">⚠️ Borrar Base de Datos</button>
+      </div>
+    </div>
   </div>
 
   <div id="t-analysis" style="display:none;">
@@ -1137,12 +1159,67 @@ async function switchTab(tab) {
 }
 
 // ── QUESTIONS ──
+let studentPhotos = {};
+
+function checkQType() {
+  const val = document.getElementById('q-type').value;
+  const optField = document.getElementById('q-options-field');
+  if (optField) {
+    optField.style.display = (val === 'seleccion_multiple' || val === 'encuesta') ? 'block' : 'none';
+  }
+}
+
+function teacherDeleteStudentByName() {
+  const name = document.getElementById('del-student-name').value.trim();
+  if (!name) { toast('⚠️ Ingresa el nombre del estudiante'); return; }
+  const beforeCount = allResults.length;
+  allResults = allResults.filter(r => r.name.toLowerCase() !== name.toLowerCase());
+  const deletedCount = beforeCount - allResults.length;
+  localStorage.setItem('results', JSON.stringify(allResults));
+  document.getElementById('del-student-name').value = '';
+  renderResults();
+  toast(deletedCount > 0 ? '✅ Estudiante eliminado (' + deletedCount + ' registro(s))' : '❌ No se encontró ningún estudiante con ese nombre');
+}
+
+function teacherClearHistory() {
+  if (!confirm('¿Estás seguro de borrar todo el historial de resultados?')) return;
+  allResults = [];
+  localStorage.removeItem('results');
+  renderResults();
+  toast('🗑️ Historial de notas borrado');
+}
+
+function teacherClearDatabase() {
+  if (!confirm('⚠️ ATENCIÓN: ¿Estás seguro de borrar toda la base de datos (exámenes y resultados)? Esta acción no se puede deshacer.')) return;
+  publishedExams = {};
+  allResults = [];
+  localStorage.removeItem('exams');
+  localStorage.removeItem('results');
+  renderActiveExams();
+  renderResults();
+  toast('⚠️ Base de datos borrada completamente');
+}
+
+function handlePhotoUpload(event, index) {
+  const file = event.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = function(e) {
+    studentPhotos[index] = e.target.result;
+    document.getElementById('photo-preview-' + index).innerHTML = '<span style="color:var(--success); font-size:12px;">✅ Foto adjuntada</span> <img src="' + e.target.result + '" style="max-width:100px; max-height:100px; display:block; margin-top:4px; border-radius:6px;">';
+    toast('✅ Foto adjuntada');
+  };
+  reader.readAsDataURL(file);
+}
+
 function addQuestion() {
   const text = document.getElementById('new-question').value.trim();
   const type = document.getElementById('q-type').value;
+  const options = document.getElementById('q-options')?.value.trim() || '';
   if (!text) { toast('⚠️ Escribe la pregunta primero'); return; }
-  questions.push({ text, type, id: Date.now() });
+  questions.push({ text, type, options, id: Date.now() });
   document.getElementById('new-question').value = '';
+  if (document.getElementById('q-options')) document.getElementById('q-options').value = '';
   renderQuestionsList();
   toast('✅ Pregunta agregada');
 }
@@ -1413,6 +1490,7 @@ function startExam() {
 
   studentInfo = { name, escuela, municipio: mun, provincia: prov, grupo, numero };
   localStorage.setItem('lastStudentInfo', JSON.stringify(studentInfo));
+  studentPhotos = {};
   
   // Pedir permiso de notificación al iniciar el examen
   if ('Notification' in window && Notification.permission === 'default') {
@@ -1425,23 +1503,48 @@ function startExam() {
   const container = document.getElementById('exam-answers-container');
   
   // Renderizar preguntas una a una
-  let questionsHTML = currentExam.questions.map((q, i) => `
-    <div class="answer-box ${i === 0 ? 'active' : ''}" id="ans-box-${i}">
-      <div class="q-label">Pregunta ${i+1} de ${currentExam.questions.length} · ${q.type}</div>
-      <div class="q-text" style="font-size:16px; font-weight:600; margin-bottom:15px;">${q.text}</div>
-      <div style="display:flex; gap:10px; margin-bottom:15px;">
-        <label style="flex:1; display:flex; align-items:center; gap:6px; padding:10px; border:2px solid var(--accent); border-radius:10px; cursor:pointer; background:#e8f5e9;" id="ans-opt-${i}-answer">
-          <input type="radio" name="ans-${i}-choice" value="answer" checked onchange="toggleAnswerInput(${i}, true)">
-          ✏️ Responder
-        </label>
-        <label style="flex:1; display:flex; align-items:center; gap:6px; padding:10px; border:2px solid var(--warn); border-radius:10px; cursor:pointer; background:#fff3e0;" id="ans-opt-${i}-skip">
-          <input type="radio" name="ans-${i}-choice" value="skip" onchange="toggleAnswerInput(${i}, false)">
-          ❌ No la sé resolver
-        </label>
+  let questionsHTML = currentExam.questions.map((q, i) => {
+    let optionsHtml = '';
+    if (q.type === 'seleccion_multiple' || q.type === 'encuesta') {
+      const opts = q.options ? q.options.split(',') : ['A) Opción 1', 'B) Opción 2', 'C) Opción 3', 'D) Opción 4'];
+      optionsHtml = `<div style="margin:10px 0;">
+        <label style="font-size:12px; font-weight:600; color:var(--muted); margin-bottom:6px; display:block;">Selecciona una opción:</label>
+        ${opts.map((opt) => `
+          <label style="display:block; padding:8px 12px; margin-bottom:6px; background:#fff; border:1.5px solid var(--border); border-radius:8px; cursor:pointer;">
+            <input type="radio" name="ans-${i}-choice-opt" value="${opt.trim()}"> ${opt.trim()}
+          </label>
+        `).join('')}
+      </div>`;
+    }
+
+    return `
+      <div class="answer-box ${i === 0 ? 'active' : ''}" id="ans-box-${i}">
+        <div class="q-label">Pregunta ${i+1} de ${currentExam.questions.length} · <span class="badge badge-info">${q.type}</span></div>
+        <div class="q-text" style="font-size:16px; font-weight:600; margin-bottom:15px;">${q.text}</div>
+        
+        ${optionsHtml}
+
+        <div style="display:flex; gap:10px; margin-bottom:15px;">
+          <label style="flex:1; display:flex; align-items:center; gap:6px; padding:10px; border:2px solid var(--accent); border-radius:10px; cursor:pointer; background:#e8f5e9;" id="ans-opt-${i}-answer">
+            <input type="radio" name="ans-${i}-choice" value="answer" checked onchange="toggleAnswerInput(${i}, true)">
+            ✏️ Responder
+          </label>
+          <label style="flex:1; display:flex; align-items:center; gap:6px; padding:10px; border:2px solid var(--warn); border-radius:10px; cursor:pointer; background:#fff3e0;" id="ans-opt-${i}-skip">
+            <input type="radio" name="ans-${i}-choice" value="skip" onchange="toggleAnswerInput(${i}, false)">
+            ❌ No la sé resolver
+          </label>
+        </div>
+        
+        <textarea id="ans-${i}" placeholder="Desarrolla tu respuesta aquí..." style="display:block; min-height:80px; margin-bottom:10px;"></textarea>
+
+        <div class="field" style="background:#f0f4ff; padding:10px; border-radius:8px;">
+          <label style="font-size:11px; color:var(--primary); margin-bottom:4px;">📷 Enviar respuesta mediante foto (Opcional):</label>
+          <input type="file" accept="image/*" capture="environment" onchange="handlePhotoUpload(event, ${i})" style="font-size:12px;">
+          <div id="photo-preview-${i}" style="margin-top:6px;"></div>
+        </div>
       </div>
-      <textarea id="ans-${i}" placeholder="Desarrolla tu respuesta aquí..." style="display:block; min-height:120px;"></textarea>
-    </div>
-  `).join('');
+    `;
+  }).join('');
 
   // Agregar controles de navegación
   const navHTML = `
@@ -1552,11 +1655,21 @@ async function submitExam() {
   const answers = currentExam.questions.map((q, i) => {
     const choice = document.querySelector('input[name="ans-' + i + '-choice"]:checked');
     const skipped = choice && choice.value === 'skip';
+    let textAns = document.getElementById('ans-'+i)?.value?.trim() || '';
+    
+    const radioOpt = document.querySelector('input[name="ans-' + i + '-choice-opt"]:checked');
+    if (radioOpt) {
+      textAns = radioOpt.value + (textAns ? ' — ' + textAns : '');
+    }
+
+    const photo = studentPhotos[i] || null;
+
     return {
       question: q.text,
       type: q.type,
       skipped: skipped,
-      answer: skipped ? '(No la sé resolver)' : (document.getElementById('ans-'+i)?.value?.trim() || '(Sin respuesta)')
+      answer: skipped ? '(No la sé resolver)' : (textAns || '(Sin respuesta)'),
+      photo: photo
     };
   });
 
