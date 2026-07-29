@@ -335,12 +335,19 @@
       </div>
       <div class="field">
         <label>Tipo de respuesta esperada</label>
-        <select id="q-type">
+        <select id="q-type" onchange="checkQType()">
           <option value="abierta">Respuesta abierta (desarrollo)</option>
           <option value="numerica">Numérica / Cálculo</option>
           <option value="conceptual">Definición / Concepto</option>
           <option value="analisis">Análisis / Opinión</option>
+          <option value="seleccion_multiple">Selección Múltiple (A, B, C, D)</option>
+          <option value="encuesta">Encuesta / Opinión</option>
+          <option value="informacion">Pregunta de Información</option>
         </select>
+      </div>
+      <div class="field" id="q-options-field" style="display:none;">
+        <label>Opciones (separadas por coma)</label>
+        <input type="text" id="q-options" placeholder="Ej: A) Opción 1, B) Opción 2, C) Opción 3, D) Opción 4">
       </div>
       <div class="field">
         <label>Clave de calificación (Opcional)</label>
@@ -382,6 +389,21 @@
     <button class="btn btn-success btn-block" onclick="exportExcel()">
       📥 Exportar a Excel
     </button>
+    <div class="card" style="margin-top:16px; border-color:var(--danger);">
+      <div class="card-title" style="color:var(--danger);">⚙️ Gestión de Base de Datos y Estudiantes</div>
+      <p style="font-size:13px; color:var(--muted); margin-bottom:12px;">Herramientas para eliminar estudiantes de la base de datos, borrar historial o vaciar la base de datos completa.</p>
+      <div class="field">
+        <label>Eliminar estudiante específico</label>
+        <div style="display:flex; gap:8px;">
+          <input type="text" id="del-student-name" placeholder="Nombre completo del estudiante" style="flex:1;">
+          <button class="btn btn-danger btn-sm" onclick="teacherDeleteStudentByName()">Borrar Estudiante</button>
+        </div>
+      </div>
+      <div class="btn-row" style="margin-top:12px;">
+        <button class="btn btn-warn btn-sm" onclick="teacherClearHistory()">🗑️ Borrar Historial</button>
+        <button class="btn btn-danger btn-sm" onclick="teacherClearDatabase()">⚠️ Borrar Base de Datos</button>
+      </div>
+    </div>
   </div>
 
   <div id="t-analysis" style="display:none;">
@@ -996,6 +1018,11 @@ function getCloudConfig() {
   };
 }
 
+function hasCloudConfig() {
+  const c = getCloudConfig();
+  return c && c.databaseURL && c.apiKey;
+}
+
 function saveFirebaseConfig() {
   const textarea = document.getElementById('firebase-config-json');
   const raw = textarea.value.trim();
@@ -1137,12 +1164,108 @@ async function switchTab(tab) {
 }
 
 // ── QUESTIONS ──
+let studentPhotos = {};
+
+function checkQType() {
+  const val = document.getElementById('q-type').value;
+  const optField = document.getElementById('q-options-field');
+  if (optField) {
+    optField.style.display = (val === 'seleccion_multiple' || val === 'encuesta') ? 'block' : 'none';
+  }
+}
+
+async function teacherDeleteStudentByName() {
+  const name = document.getElementById('del-student-name').value.trim();
+  if (!name) { toast('⚠️ Ingresa el nombre del estudiante'); return; }
+  const beforeCount = allResults.length;
+  allResults = allResults.filter(r => r.name.toLowerCase() !== name.toLowerCase());
+  const deletedCount = beforeCount - allResults.length;
+  localStorage.setItem('results', JSON.stringify(allResults));
+  
+  const config = getCloudConfig();
+  if (config && config.databaseURL) {
+    try {
+      if (!firebase.apps.length) firebase.initializeApp(config);
+      const db = firebase.database();
+      const snapshot = await db.ref('results').once('value');
+      const data = snapshot.val();
+      if (data) {
+        for (const examCode in data) {
+          for (const resultId in data[examCode]) {
+            if (data[examCode][resultId].name && data[examCode][resultId].name.toLowerCase() === name.toLowerCase()) {
+              await db.ref('results/' + examCode + '/' + resultId).remove();
+            }
+          }
+        }
+      }
+    } catch (e) { console.error('Error borrando de Firebase:', e); }
+  }
+  
+  document.getElementById('del-student-name').value = '';
+  renderResults();
+  toast(deletedCount > 0 ? '✅ Estudiante eliminado (' + deletedCount + ' registro(s))' : '❌ No se encontró ningún estudiante con ese nombre');
+}
+
+async function teacherClearHistory() {
+  if (!confirm('¿Estás seguro de borrar todo el historial de resultados?')) return;
+  allResults = [];
+  localStorage.removeItem('results');
+  
+  const config = getCloudConfig();
+  if (config && config.databaseURL) {
+    try {
+      if (!firebase.apps.length) firebase.initializeApp(config);
+      const db = firebase.database();
+      await db.ref('results').remove();
+    } catch (e) { console.error('Error borrando historial de Firebase:', e); }
+  }
+  
+  renderResults();
+  toast('🗑️ Historial de notas borrado');
+}
+
+async function teacherClearDatabase() {
+  if (!confirm('⚠️ ATENCIÓN: ¿Estás seguro de borrar toda la base de datos (exámenes y resultados)? Esta acción no se puede deshacer.')) return;
+  publishedExams = {};
+  allResults = [];
+  localStorage.removeItem('exams');
+  localStorage.removeItem('results');
+  
+  const config = getCloudConfig();
+  if (config && config.databaseURL) {
+    try {
+      if (!firebase.apps.length) firebase.initializeApp(config);
+      const db = firebase.database();
+      await db.ref('exams').remove();
+      await db.ref('results').remove();
+    } catch (e) { console.error('Error borrando BD de Firebase:', e); }
+  }
+  
+  renderActiveExams();
+  renderResults();
+  toast('⚠️ Base de datos borrada completamente');
+}
+
+function handlePhotoUpload(event, index) {
+  const file = event.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = function(e) {
+    studentPhotos[index] = e.target.result;
+    document.getElementById('photo-preview-' + index).innerHTML = '<span style="color:var(--success); font-size:12px;">✅ Foto adjuntada</span> <img src="' + e.target.result + '" style="max-width:100px; max-height:100px; display:block; margin-top:4px; border-radius:6px;">';
+    toast('✅ Foto adjuntada');
+  };
+  reader.readAsDataURL(file);
+}
+
 function addQuestion() {
   const text = document.getElementById('new-question').value.trim();
   const type = document.getElementById('q-type').value;
+  const options = document.getElementById('q-options')?.value.trim() || '';
   if (!text) { toast('⚠️ Escribe la pregunta primero'); return; }
-  questions.push({ text, type, id: Date.now() });
+  questions.push({ text, type, options, id: Date.now() });
   document.getElementById('new-question').value = '';
+  if (document.getElementById('q-options')) document.getElementById('q-options').value = '';
   renderQuestionsList();
   toast('✅ Pregunta agregada');
 }
@@ -1227,16 +1350,14 @@ async function publishExam() {
 }
 
 function showShareModal(code, exam) {
-  const { binId } = getCloudConfig();
-  const baseUrl = window.location.href.split('?')[0].split('#')[0];
-  const binParam = binId ? '&bin=' + binId : '';
-  const shareUrl = baseUrl + '?student=1&code=' + code + binParam;
+  const baseUrl = "https://yuniereltanke80-code.github.io/ExamIA/";
+  const shareUrl = baseUrl + '?student=1&code=' + code;
   const whatsappUrl = 'https://wa.me/?text=' + encodeURIComponent('📋 *Examen: ' + exam.title + '*\n🔐 *Código: ' + code + '*\n\nAbrir enlace: ' + shareUrl);
   
-  const cloudInfo = binId ? `
+  const cloudInfo = hasCloudConfig() ? `
     <div style="background:#e3f2fd; border-radius:10px; padding:12px; margin-top:8px;">
-      <div style="font-size:12px; font-weight:700; color:#1565c0; margin-bottom:6px;">☁️ Acceso en la Nube Activado:</div>
-      <div style="font-size:12px; color:var(--muted); margin-bottom:10px;">Tus alumnos pueden abrir este enlace desde cualquier dispositivo:</div>
+      <div style="font-size:12px; font-weight:700; color:#1565c0; margin-bottom:6px;">☁️ Acceso desde cualquier dispositivo:</div>
+      <div style="font-size:12px; color:var(--muted); margin-bottom:10px;">El enlace funciona en cualquier navegador (móvil/PC). No requiere app instalada.</div>
       <div style="display:flex; gap:8px; margin-top:8px;">
         <button class="btn btn-success btn-sm" style="flex:1;" onclick="window.open('${whatsappUrl}', '_blank')">📱 WhatsApp</button>
         <button class="btn btn-ghost btn-sm" style="flex:1;" onclick="copyToClipboard('${shareUrl}')">📋 Copiar Link</button>
@@ -1244,8 +1365,8 @@ function showShareModal(code, exam) {
     </div>
   ` : `
     <div style="background:#fff3e0; border-radius:10px; padding:12px; margin-top:8px;">
-      <div style="font-size:12px; font-weight:700; color:#e65100; margin-bottom:6px;">📥 Modo Local (Sin Nube):</div>
-      <div style="font-size:12px; color:var(--muted); margin-bottom:10px;">Descarga el archivo .json y envíalo por WhatsApp/correo. El estudiante lo importa en su app.</div>
+      <div style="font-size:12px; font-weight:700; color:#e65100; margin-bottom:6px;">📥 Sin conexión a la nube:</div>
+      <div style="font-size:12px; color:var(--muted); margin-bottom:10px;">Descarga el archivo .json y compártelo. El estudiante lo importa manualmente.</div>
       <button class="btn btn-primary btn-sm btn-block" onclick="downloadExamJSON('${code}')">📥 Descargar Examen (.json)</button>
     </div>
   `;
@@ -1253,7 +1374,7 @@ function showShareModal(code, exam) {
   document.getElementById('modal-title').textContent = '🎉 Examen Publicado';
   document.getElementById('modal-body').innerHTML = `
     <div style="text-align:center; margin-bottom:12px;">
-      <div style="font-size:13px; color:var(--muted);">Comparte este código con tus estudiantes</div>
+      <div style="font-size:13px; color:var(--muted);">Comparte este enlace con tus estudiantes</div>
       <div style="font-family:var(--mono); font-size:42px; font-weight:800; letter-spacing:8px; color:var(--primary); margin:12px 0;">${code}</div>
       <div style="font-size:13px; color:var(--muted);">${exam.title} · ${exam.time} min · ${exam.questions.length} preguntas</div>
     </div>
@@ -1345,7 +1466,7 @@ function deleteExam(code) {
 // ── STUDENT: LOAD EXAM ──
 async function loadExam() {
   const code = document.getElementById('student-code').value.trim().toUpperCase();
-  if (code.length !== 6) { toast('⚠️ El código debe tener 6 caracteres'); return; }
+  if (code.length !== 6) { toast('⚠️ El código debe tener 6 caracteres'); return false; }
   
   let exam = null;
   const config = getCloudConfig();
@@ -1354,7 +1475,6 @@ async function loadExam() {
   if (hasCloudConfig) {
     try {
       toast('☁️ Buscando examen en la nube...');
-      // Ensure app is initialized
       if (!firebase.apps.length) {
         firebase.initializeApp(config);
       }
@@ -1362,7 +1482,6 @@ async function loadExam() {
       const snapshot = await db.ref('exams/' + code).once('value');
       exam = snapshot.val();
       
-      // Guardar en localStorage para que funcione la navegación en este navegador
       if (exam) {
         publishedExams[code] = exam;
         localStorage.setItem('exams', JSON.stringify(publishedExams));
@@ -1384,9 +1503,9 @@ async function loadExam() {
       ? '❌ Examen "' + code + '" no encontrado. Disponibles: ' + disp.join(', ')
       : '❌ No hay exámenes. Ingresa un código válido.';
     toast(msg, 5000);
-    return;
+    return false;
   }
-  if (!exam.active) { toast('🔒 Este examen ya fue cerrado'); return; }
+  if (!exam.active) { toast('🔒 Este examen ya fue cerrado'); return false; }
   currentExam = exam;
   document.getElementById('student-info-card').style.display = 'block';
   document.getElementById('exam-preview').innerHTML = `
@@ -1394,6 +1513,7 @@ async function loadExam() {
     <div style="font-size:13px; color:var(--muted); margin:4px 0;">${exam.subject} · ${exam.time} min · ${exam.questions.length} preguntas</div>
   `;
   toast('✅ Examen encontrado');
+  return true;
 }
 
 function startExam() {
@@ -1410,9 +1530,11 @@ function startExam() {
   if (!prov) { toast('⚠️ Ingresa tu provincia'); return; }
   if (!grupo) { toast('⚠️ Ingresa tu grupo'); return; }
   if (!numero) { toast('⚠️ Ingresa tu número de lista'); return; }
+  if (!currentExam) { toast('⚠️ No hay examen cargado'); return; }
 
   studentInfo = { name, escuela, municipio: mun, provincia: prov, grupo, numero };
   localStorage.setItem('lastStudentInfo', JSON.stringify(studentInfo));
+  studentPhotos = {};
   
   // Pedir permiso de notificación al iniciar el examen
   if ('Notification' in window && Notification.permission === 'default') {
@@ -1425,23 +1547,54 @@ function startExam() {
   const container = document.getElementById('exam-answers-container');
   
   // Renderizar preguntas una a una
-  let questionsHTML = currentExam.questions.map((q, i) => `
-    <div class="answer-box ${i === 0 ? 'active' : ''}" id="ans-box-${i}">
-      <div class="q-label">Pregunta ${i+1} de ${currentExam.questions.length} · ${q.type}</div>
-      <div class="q-text" style="font-size:16px; font-weight:600; margin-bottom:15px;">${q.text}</div>
-      <div style="display:flex; gap:10px; margin-bottom:15px;">
-        <label style="flex:1; display:flex; align-items:center; gap:6px; padding:10px; border:2px solid var(--accent); border-radius:10px; cursor:pointer; background:#e8f5e9;" id="ans-opt-${i}-answer">
-          <input type="radio" name="ans-${i}-choice" value="answer" checked onchange="toggleAnswerInput(${i}, true)">
-          ✏️ Responder
-        </label>
-        <label style="flex:1; display:flex; align-items:center; gap:6px; padding:10px; border:2px solid var(--warn); border-radius:10px; cursor:pointer; background:#fff3e0;" id="ans-opt-${i}-skip">
-          <input type="radio" name="ans-${i}-choice" value="skip" onchange="toggleAnswerInput(${i}, false)">
-          ❌ No la sé resolver
-        </label>
+  let questionsHTML = currentExam.questions.map((q, i) => {
+    let optionsHtml = '';
+    if (q.type === 'seleccion_multiple' || q.type === 'encuesta') {
+      let opts = [];
+      if (q.options && q.options.trim()) {
+        opts = q.options.split(',').map(o => o.trim()).filter(o => o.length > 0);
+      }
+      if (opts.length === 0) {
+        opts = ['A) Opción 1', 'B) Opción 2', 'C) Opción 3', 'D) Opción 4'];
+      }
+      optionsHtml = `<div style="margin:10px 0;">
+        <label style="font-size:12px; font-weight:600; color:var(--muted); margin-bottom:6px; display:block;">Selecciona una opción:</label>
+        ${opts.map((opt) => `
+          <label style="display:block; padding:8px 12px; margin-bottom:6px; background:#fff; border:1.5px solid var(--border); border-radius:8px; cursor:pointer;">
+            <input type="radio" name="ans-${i}-choice-opt" value="${opt}"> ${opt}
+          </label>
+        `).join('')}
+      </div>`;
+    }
+
+    return `
+      <div class="answer-box ${i === 0 ? 'active' : ''}" id="ans-box-${i}">
+        <div class="q-label">Pregunta ${i+1} de ${currentExam.questions.length} · <span class="badge badge-info">${q.type}</span></div>
+        <div class="q-text" style="font-size:16px; font-weight:600; margin-bottom:15px;">${q.text}</div>
+        
+        ${optionsHtml}
+
+        <div style="display:flex; gap:10px; margin-bottom:15px;">
+          <label style="flex:1; display:flex; align-items:center; gap:6px; padding:10px; border:2px solid var(--accent); border-radius:10px; cursor:pointer; background:#e8f5e9;" id="ans-opt-${i}-answer">
+            <input type="radio" name="ans-${i}-choice" value="answer" checked onchange="toggleAnswerInput(${i}, true)">
+            ✏️ Responder
+          </label>
+          <label style="flex:1; display:flex; align-items:center; gap:6px; padding:10px; border:2px solid var(--warn); border-radius:10px; cursor:pointer; background:#fff3e0;" id="ans-opt-${i}-skip">
+            <input type="radio" name="ans-${i}-choice" value="skip" onchange="toggleAnswerInput(${i}, false)">
+            ❌ No la sé resolver
+          </label>
+        </div>
+        
+        <textarea id="ans-${i}" placeholder="Desarrolla tu respuesta aquí..." style="display:block; min-height:80px; margin-bottom:10px;"></textarea>
+
+        <div class="field" style="background:#f0f4ff; padding:10px; border-radius:8px;">
+          <label style="font-size:11px; color:var(--primary); margin-bottom:4px;">📷 Enviar respuesta mediante foto (Opcional):</label>
+          <input type="file" accept="image/*" capture="environment" onchange="handlePhotoUpload(event, ${i})" style="font-size:12px;">
+          <div id="photo-preview-${i}" style="margin-top:6px;"></div>
+        </div>
       </div>
-      <textarea id="ans-${i}" placeholder="Desarrolla tu respuesta aquí..." style="display:block; min-height:120px;"></textarea>
-    </div>
-  `).join('');
+    `;
+  }).join('');
 
   // Agregar controles de navegación
   const navHTML = `
@@ -1552,11 +1705,21 @@ async function submitExam() {
   const answers = currentExam.questions.map((q, i) => {
     const choice = document.querySelector('input[name="ans-' + i + '-choice"]:checked');
     const skipped = choice && choice.value === 'skip';
+    let textAns = document.getElementById('ans-'+i)?.value?.trim() || '';
+    
+    const radioOpt = document.querySelector('input[name="ans-' + i + '-choice-opt"]:checked');
+    if (radioOpt) {
+      textAns = radioOpt.value + (textAns ? ' — ' + textAns : '');
+    }
+
+    const photo = studentPhotos[i] || null;
+
     return {
       question: q.text,
       type: q.type,
       skipped: skipped,
-      answer: skipped ? '(No la sé resolver)' : (document.getElementById('ans-'+i)?.value?.trim() || '(Sin respuesta)')
+      answer: skipped ? '(No la sé resolver)' : (textAns || '(Sin respuesta)'),
+      photo: photo
     };
   });
 
@@ -1941,7 +2104,40 @@ function importResults() {
 }
 
 // ── RESULTS ──
+
+async function deleteStudentResult(index) {
+  const result = allResults[index];
+  if (!result) return;
+  if (!confirm('¿Borrar el examen de ' + result.name + '?')) return;
+  
+  allResults.splice(index, 1);
+  localStorage.setItem('results', JSON.stringify(allResults));
+  
+  const config = getCloudConfig();
+  if (config && config.databaseURL) {
+    try {
+      if (!firebase.apps.length) firebase.initializeApp(config);
+      const db = firebase.database();
+      const snapshot = await db.ref('results').once('value');
+      const data = snapshot.val();
+      if (data) {
+        for (const examCode in data) {
+          for (const resultId in data[examCode]) {
+            if (data[examCode][resultId].id === result.id) {
+              await db.ref('results/' + examCode + '/' + resultId).remove();
+            }
+          }
+        }
+      }
+    } catch (e) { console.error('Error borrando resultado de Firebase:', e); }
+  }
+  
+  renderResults();
+  toast('✅ Examen de ' + result.name + ' borrado');
+}
+
 async function renderResults() {
+
   // Intentar cargar de la nube si está configurada
   const config = getCloudConfig();
   if (config && config.databaseURL) {
@@ -1992,10 +2188,11 @@ async function renderResults() {
             <th>Escuela</th>
             <th>#</th>
             <th>Nota</th>
+            <th>Acciones</th>
           </tr>
         </thead>
         <tbody>
-          ${allResults.map(r => `
+          ${allResults.map((r, i) => `
             <tr>
               <td>${r.name}</td>
               <td>${r.provincia}</td>
@@ -2003,6 +2200,7 @@ async function renderResults() {
               <td>${r.escuela || 'N/A'}</td>
               <td>${r.numero}</td>
               <td><strong style="color:${r.score>=7?'var(--success)':r.score>=5?'var(--warn)':'var(--danger)'};">${r.score?.toFixed(1)||'—'}</strong></td>
+              <td><button class="btn btn-danger btn-sm" onclick="deleteStudentResult(${i})" style="padding:2px 8px; font-size:11px;">🗑️ Borrar</button></td>
             </tr>
           `).join('')}
         </tbody>
@@ -2320,11 +2518,8 @@ function showShareLinkModal(code) {
   const exam = publishedExams[code];
   if (!exam) { toast('❌ Examen no encontrado'); return; }
   
-  // Construimos un link que incluya el binId de la nube para que el alumno pueda leer
-  const baseUrl = window.location.href.split('?')[0].split('#')[0];
-  const cloudConfig = getCloudConfig();
-  const binParam = cloudConfig.binId ? '&bin=' + cloudConfig.binId : '';
-  const shareUrl = baseUrl + '?student=1&code=' + code + binParam;
+  const baseUrl = "https://yuniereltanke80-code.github.io/ExamIA/";
+  const shareUrl = baseUrl + '?student=1&code=' + code;
   const whatsappUrl = 'https://wa.me/?text=' + encodeURIComponent('📋 *Examen: ' + exam.title + '*\n🔐 *Código: ' + code + '*\n\nAbrir enlace: ' + shareUrl);
   
   document.getElementById('modal-title').textContent = '🔗 Compartir Examen: ' + exam.title;
@@ -2339,9 +2534,10 @@ function showShareLinkModal(code) {
     </div>
     <div style="font-size:12px; color:var(--muted); line-height:1.5;">
       <strong>Instrucciones:</strong><br>
-      1. Envía el código <strong>${code}</strong> a tus estudiantes<br>
-      2. El link funciona si el alumno tiene el archivo ExamIA.html abierto<br>
-      3. El sistema registrará la nota automáticamente en tu panel.
+      1. Envía este enlace a tus estudiantes por WhatsApp, correo o cualquier medio<br>
+      2. Al abrirlo desde cualquier navegador (móvil/PC), el examen se cargará automáticamente<br>
+      3. El estudiante completa sus datos y lo responde<br>
+      4. La nota se registra automáticamente en tu panel de resultados
     </div>
   `;
   document.getElementById('modal-ok').textContent = 'Cerrar';
@@ -2398,11 +2594,19 @@ window.addEventListener('load', () => {
   }
   
   // Manejar parámetros de URL para acceso directo al examen
-  const params = new URLSearchParams(window.location.search);
+  let paramsStr = window.location.search;
+  if (window.location.hash && window.location.hash.startsWith("#")) {
+    paramsStr = "?" + window.location.hash.substring(1);
+  }
+  const params = new URLSearchParams(paramsStr);
   
   // Si el enlace contiene un binId de nube, guardarlo para que el alumno pueda leer
   if (params.has('bin')) {
     localStorage.setItem('cloud_bin_id', params.get('bin'));
+  }
+  
+  if (params.has('student') && params.get('student') === '1') {
+    goStudent();
   }
   
   if (params.has('code')) {
@@ -2417,14 +2621,14 @@ window.addEventListener('load', () => {
     if (params.has('grp')) document.getElementById('stu-grupo').value = params.get('grp');
     if (params.has('num')) document.getElementById('stu-numero').value = params.get('num');
 
-    // Cargar examen automáticamente
-    setTimeout(() => {
-      loadExam();
-      // Si todos los datos están presentes, saltar directamente al examen
-      if (document.getElementById('stu-name').value && document.getElementById('stu-numero').value) {
+    // Cargar examen automáticamente desde la nube
+    toast('☁️ Cargando examen...');
+    (async () => {
+      const ok = await loadExam();
+      if (ok && document.getElementById('stu-name').value && document.getElementById('stu-numero').value) {
         startExam();
       }
-    }, 500);
+    })();
   }
   
   // Si vino por notificación, cargar resultado directamente
