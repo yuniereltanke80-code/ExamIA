@@ -1018,6 +1018,11 @@ function getCloudConfig() {
   };
 }
 
+function hasCloudConfig() {
+  const c = getCloudConfig();
+  return c && c.databaseURL && c.apiKey;
+}
+
 function saveFirebaseConfig() {
   const textarea = document.getElementById('firebase-config-json');
   const raw = textarea.value.trim();
@@ -1345,16 +1350,14 @@ async function publishExam() {
 }
 
 function showShareModal(code, exam) {
-  const { binId } = getCloudConfig();
   const baseUrl = "https://yuniereltanke80-code.github.io/ExamIA/";
-  const binParam = binId ? '&bin=' + binId : '';
-  const shareUrl = baseUrl + '?student=1&code=' + code + binParam;
+  const shareUrl = baseUrl + '?student=1&code=' + code;
   const whatsappUrl = 'https://wa.me/?text=' + encodeURIComponent('📋 *Examen: ' + exam.title + '*\n🔐 *Código: ' + code + '*\n\nAbrir enlace: ' + shareUrl);
   
-  const cloudInfo = binId ? `
+  const cloudInfo = hasCloudConfig() ? `
     <div style="background:#e3f2fd; border-radius:10px; padding:12px; margin-top:8px;">
-      <div style="font-size:12px; font-weight:700; color:#1565c0; margin-bottom:6px;">☁️ Acceso en la Nube Activado:</div>
-      <div style="font-size:12px; color:var(--muted); margin-bottom:10px;">Tus alumnos pueden abrir este enlace desde cualquier dispositivo:</div>
+      <div style="font-size:12px; font-weight:700; color:#1565c0; margin-bottom:6px;">☁️ Acceso desde cualquier dispositivo:</div>
+      <div style="font-size:12px; color:var(--muted); margin-bottom:10px;">El enlace funciona en cualquier navegador (móvil/PC). No requiere app instalada.</div>
       <div style="display:flex; gap:8px; margin-top:8px;">
         <button class="btn btn-success btn-sm" style="flex:1;" onclick="window.open('${whatsappUrl}', '_blank')">📱 WhatsApp</button>
         <button class="btn btn-ghost btn-sm" style="flex:1;" onclick="copyToClipboard('${shareUrl}')">📋 Copiar Link</button>
@@ -1362,8 +1365,8 @@ function showShareModal(code, exam) {
     </div>
   ` : `
     <div style="background:#fff3e0; border-radius:10px; padding:12px; margin-top:8px;">
-      <div style="font-size:12px; font-weight:700; color:#e65100; margin-bottom:6px;">📥 Modo Local (Sin Nube):</div>
-      <div style="font-size:12px; color:var(--muted); margin-bottom:10px;">Descarga el archivo .json y envíalo por WhatsApp/correo. El estudiante lo importa en su app.</div>
+      <div style="font-size:12px; font-weight:700; color:#e65100; margin-bottom:6px;">📥 Sin conexión a la nube:</div>
+      <div style="font-size:12px; color:var(--muted); margin-bottom:10px;">Descarga el archivo .json y compártelo. El estudiante lo importa manualmente.</div>
       <button class="btn btn-primary btn-sm btn-block" onclick="downloadExamJSON('${code}')">📥 Descargar Examen (.json)</button>
     </div>
   `;
@@ -1371,7 +1374,7 @@ function showShareModal(code, exam) {
   document.getElementById('modal-title').textContent = '🎉 Examen Publicado';
   document.getElementById('modal-body').innerHTML = `
     <div style="text-align:center; margin-bottom:12px;">
-      <div style="font-size:13px; color:var(--muted);">Comparte este código con tus estudiantes</div>
+      <div style="font-size:13px; color:var(--muted);">Comparte este enlace con tus estudiantes</div>
       <div style="font-family:var(--mono); font-size:42px; font-weight:800; letter-spacing:8px; color:var(--primary); margin:12px 0;">${code}</div>
       <div style="font-size:13px; color:var(--muted);">${exam.title} · ${exam.time} min · ${exam.questions.length} preguntas</div>
     </div>
@@ -1463,7 +1466,7 @@ function deleteExam(code) {
 // ── STUDENT: LOAD EXAM ──
 async function loadExam() {
   const code = document.getElementById('student-code').value.trim().toUpperCase();
-  if (code.length !== 6) { toast('⚠️ El código debe tener 6 caracteres'); return; }
+  if (code.length !== 6) { toast('⚠️ El código debe tener 6 caracteres'); return false; }
   
   let exam = null;
   const config = getCloudConfig();
@@ -1472,7 +1475,6 @@ async function loadExam() {
   if (hasCloudConfig) {
     try {
       toast('☁️ Buscando examen en la nube...');
-      // Ensure app is initialized
       if (!firebase.apps.length) {
         firebase.initializeApp(config);
       }
@@ -1480,7 +1482,6 @@ async function loadExam() {
       const snapshot = await db.ref('exams/' + code).once('value');
       exam = snapshot.val();
       
-      // Guardar en localStorage para que funcione la navegación en este navegador
       if (exam) {
         publishedExams[code] = exam;
         localStorage.setItem('exams', JSON.stringify(publishedExams));
@@ -1502,9 +1503,9 @@ async function loadExam() {
       ? '❌ Examen "' + code + '" no encontrado. Disponibles: ' + disp.join(', ')
       : '❌ No hay exámenes. Ingresa un código válido.';
     toast(msg, 5000);
-    return;
+    return false;
   }
-  if (!exam.active) { toast('🔒 Este examen ya fue cerrado'); return; }
+  if (!exam.active) { toast('🔒 Este examen ya fue cerrado'); return false; }
   currentExam = exam;
   document.getElementById('student-info-card').style.display = 'block';
   document.getElementById('exam-preview').innerHTML = `
@@ -1512,6 +1513,7 @@ async function loadExam() {
     <div style="font-size:13px; color:var(--muted); margin:4px 0;">${exam.subject} · ${exam.time} min · ${exam.questions.length} preguntas</div>
   `;
   toast('✅ Examen encontrado');
+  return true;
 }
 
 function startExam() {
@@ -1528,6 +1530,7 @@ function startExam() {
   if (!prov) { toast('⚠️ Ingresa tu provincia'); return; }
   if (!grupo) { toast('⚠️ Ingresa tu grupo'); return; }
   if (!numero) { toast('⚠️ Ingresa tu número de lista'); return; }
+  if (!currentExam) { toast('⚠️ No hay examen cargado'); return; }
 
   studentInfo = { name, escuela, municipio: mun, provincia: prov, grupo, numero };
   localStorage.setItem('lastStudentInfo', JSON.stringify(studentInfo));
@@ -2515,11 +2518,8 @@ function showShareLinkModal(code) {
   const exam = publishedExams[code];
   if (!exam) { toast('❌ Examen no encontrado'); return; }
   
-  // Construimos un link que incluya el binId de la nube para que el alumno pueda leer
   const baseUrl = "https://yuniereltanke80-code.github.io/ExamIA/";
-  const cloudConfig = getCloudConfig();
-  const binParam = cloudConfig.binId ? '&bin=' + cloudConfig.binId : '';
-  const shareUrl = baseUrl + '?student=1&code=' + code + binParam;
+  const shareUrl = baseUrl + '?student=1&code=' + code;
   const whatsappUrl = 'https://wa.me/?text=' + encodeURIComponent('📋 *Examen: ' + exam.title + '*\n🔐 *Código: ' + code + '*\n\nAbrir enlace: ' + shareUrl);
   
   document.getElementById('modal-title').textContent = '🔗 Compartir Examen: ' + exam.title;
@@ -2534,9 +2534,10 @@ function showShareLinkModal(code) {
     </div>
     <div style="font-size:12px; color:var(--muted); line-height:1.5;">
       <strong>Instrucciones:</strong><br>
-      1. Envía el código <strong>${code}</strong> a tus estudiantes<br>
-      2. El link funciona si el alumno tiene el archivo ExamIA.html abierto<br>
-      3. El sistema registrará la nota automáticamente en tu panel.
+      1. Envía este enlace a tus estudiantes por WhatsApp, correo o cualquier medio<br>
+      2. Al abrirlo desde cualquier navegador (móvil/PC), el examen se cargará automáticamente<br>
+      3. El estudiante completa sus datos y lo responde<br>
+      4. La nota se registra automáticamente en tu panel de resultados
     </div>
   `;
   document.getElementById('modal-ok').textContent = 'Cerrar';
@@ -2620,14 +2621,14 @@ window.addEventListener('load', () => {
     if (params.has('grp')) document.getElementById('stu-grupo').value = params.get('grp');
     if (params.has('num')) document.getElementById('stu-numero').value = params.get('num');
 
-    // Cargar examen automáticamente
-    setTimeout(() => {
-      loadExam();
-      // Si todos los datos están presentes, saltar directamente al examen
-      if (document.getElementById('stu-name').value && document.getElementById('stu-numero').value) {
+    // Cargar examen automáticamente desde la nube
+    toast('☁️ Cargando examen...');
+    (async () => {
+      const ok = await loadExam();
+      if (ok && document.getElementById('stu-name').value && document.getElementById('stu-numero').value) {
         startExam();
       }
-    }, 500);
+    })();
   }
   
   // Si vino por notificación, cargar resultado directamente
