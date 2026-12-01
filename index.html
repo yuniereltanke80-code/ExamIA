@@ -320,6 +320,10 @@
           <label>Grupo / Grado</label>
           <input type="text" id="exam-group" placeholder="Ej: 10mo A">
         </div>
+        <div class="field">
+          <label>Puntuación total (5 – 100)</label>
+          <input type="number" id="exam-points" value="10" min="5" max="100" step="1">
+        </div>
       </div>
     </div>
 
@@ -1298,17 +1302,19 @@ async function publishExam() {
   const group = document.getElementById('exam-group').value.trim();
   const instructions = document.getElementById('exam-instructions').value.trim();
   const key = document.getElementById('exam-key').value.trim(); // Nueva clave
+  const maxScore = parseFloat(document.getElementById('exam-points').value);
 
   if (!title) { toast('⚠️ Falta el título'); return; }
   if (!subject) { toast('⚠️ Falta la materia'); return; }
   if (!questions.length) { toast('⚠️ Agrega al menos una pregunta'); return; }
+  if (!maxScore || maxScore < 5 || maxScore > 100) { toast('⚠️ La puntuación total debe estar entre 5 y 100'); return; }
   if (!time || time < 1) { toast('⚠️ Tiempo inválido'); return; }
 
   const auth = getAuth();
   const code = genCode();
   const { binId } = getCloudConfig();
   const exam = {
-    code, title, subject, instructions, group, time, key, // Incluida la clave
+    code, title, subject, instructions, group, time, key, maxScore, // Incluida la clave
     questions: [...questions],
     createdAt: new Date().toISOString(),
     active: true,
@@ -1697,6 +1703,39 @@ function confirmSubmit() {
 }
 
 // ── SUBMIT & GRADE ──
+// ── ESCALA DE PUNTUACIÓN (5 a 100 puntos, definida por el profesor) ──
+function getMax(r) {
+  const m = Number(r && r.maxScore);
+  return m > 0 ? m : 10;
+}
+function fmtScore(v) {
+  return String(Math.round(Number(v) * 10) / 10);
+}
+function scoreColor(r) {
+  const max = getMax(r);
+  if (r.score >= max * 0.7) return 'var(--success)';
+  if (r.score >= max * 0.5) return 'var(--warn)';
+  return 'var(--danger)';
+}
+function gradeLabelFor(score, max) {
+  const p = max > 0 ? score / max : 0;
+  return p >= 0.9 ? 'Excelente' : p >= 0.75 ? 'Muy Bien' : p >= 0.6 ? 'Bien' : p >= 0.5 ? 'Regular' : 'Insuficiente';
+}
+function normalizeGrading(g, maxScore, ptsPerQuestion, n) {
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const round2 = v => Math.round(v * 100) / 100;
+  const fb = (Array.isArray(g.feedback) ? g.feedback : []).map(f => ({
+    ...f,
+    pts_max: ptsPerQuestion,
+    pts_earned: round2(clamp(Number(f.pts_earned) || 0, 0, ptsPerQuestion))
+  }));
+  let score = Number(g.score);
+  if (fb.length === n) score = fb.reduce((s, f) => s + f.pts_earned, 0);
+  if (!isFinite(score)) score = 0;
+  score = round2(clamp(score, 0, maxScore));
+  return { ...g, score, maxScore, grade: gradeLabelFor(score, maxScore), feedback: fb };
+}
+
 async function submitExam() {
   clearInterval(timerInterval);
   showScreen('screen-student-result');
@@ -1752,7 +1791,8 @@ async function gradeWithGemini(answers, exam) {
   const model = getGeminiModel();
   if (!apiKey) throw new Error('No hay API Key de Gemini. Ve a Perfil y guarda una.');
 
-  const ptsPerQuestion = (10 / answers.length).toFixed(2);
+  const maxScore = Number(exam.maxScore) > 0 ? Number(exam.maxScore) : 10;
+  const ptsPerQuestion = Number((maxScore / answers.length).toFixed(2));
   const keyInfo = exam.key ? '\n\nIMPORTANTE - CLAVE DE CALIFICACIÓN OBLIGATORIA:\n' + 
   'EVALÚA ESTRICTAMENTE BASÁNDOTE EN ESTA CLAVE:\n' + exam.key + 
   '\nSi la respuesta del estudiante no cumple con los puntos clave indicados en esta clave, penaliza los puntos correspondientes.' : '';
@@ -1761,9 +1801,10 @@ async function gradeWithGemini(answers, exam) {
   'EXAMEN: ' + exam.title + '. ' +
   'INSTRUCCIONES: ' + (exam.instructions || 'Ninguna') + '.' + 
   keyInfo + '\n\n' +
-  'Cada pregunta vale ' + ptsPerQuestion + ' puntos (total: 10 puntos).\n\n' +
+  'Cada pregunta vale ' + ptsPerQuestion + ' puntos (total: ' + maxScore + ' puntos).\n\n' +
+  'REGLAS DE PUNTUACIÓN: la nota final DEBE estar entre 0 y ' + maxScore + ' puntos (la escala de este examen es de ' + maxScore + ' puntos) y los puntos de cada pregunta entre 0 y ' + ptsPerQuestion + '. No uses otra escala.\n\n' +
   'RESPUESTAS DEL ESTUDIANTE:\n' + answers.map((a, i) => 'Pregunta ' + (i+1) + ': ' + a.question + '\nEstado: ' + (a.skipped ? 'NO RESPONDIDA' : 'RESPONDIDA') + '\nRespuesta: ' + a.answer).join('\n\n') + '\n\n' +
-  'Devuelve SOLO JSON válido con este formato:\n{"score": numero_0_a_10, "grade": "Excelente|Muy Bien|Bien|Regular|Insuficiente", "summary": "resumen general", "feedback": [{"question": 1, "pts_earned": numero, "pts_max": ' + ptsPerQuestion + ', "comment": "comentario detallado basado en la clave"}]}';
+  'Devuelve SOLO JSON válido con este formato:\n{"score": numero_0_a_' + maxScore + ', "grade": "Excelente|Muy Bien|Bien|Regular|Insuficiente", "summary": "resumen general", "feedback": [{"question": 1, "pts_earned": numero, "pts_max": ' + ptsPerQuestion + ', "comment": "comentario detallado basado en la clave"}]}';
 
   let res;
   try {
@@ -1788,7 +1829,7 @@ async function gradeWithGemini(answers, exam) {
   let text = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
   text = text.replace(/```json|```/g, '').trim();
   if (!text) throw new Error('Gemini devolvió respuesta vacía');
-  try { return JSON.parse(text); } catch(_) { throw new Error('Respuesta de Gemini no válida'); }
+  try { return normalizeGrading(JSON.parse(text), maxScore, ptsPerQuestion, answers.length); } catch(_) { throw new Error('Respuesta de Gemini no válida'); }
 }
 
 function displayResult(grading, answers) {
@@ -1796,9 +1837,10 @@ function displayResult(grading, answers) {
   const hasScore = score !== null && score !== undefined;
 
   const circle = document.getElementById('result-circle');
-  const cls = !hasScore ? 'score-mid' : score >= 7 ? 'score-high' : score >= 5 ? 'score-mid' : 'score-low';
+  const max = getMax(grading);
+  const cls = !hasScore ? 'score-mid' : score >= max * 0.7 ? 'score-high' : score >= max * 0.5 ? 'score-mid' : 'score-low';
   circle.className = 'score-circle ' + cls;
-  circle.textContent = hasScore ? score.toFixed(1) : '—';
+  circle.innerHTML = hasScore ? fmtScore(score) + '<span style="font-size:12px;">/' + max + '</span>' : '—';
 
   document.getElementById('result-grade-text').textContent = grading.grade || (hasScore ? '' : 'Sin calificación');
   document.getElementById('result-name').textContent = studentInfo.name + ' · ' + studentInfo.grupo + ' · #' + studentInfo.numero;
@@ -1831,6 +1873,7 @@ async function saveResult(grading, answers) {
     id: Date.now(),
     examCode: currentExam.code,
     examTitle: currentExam.title,
+    maxScore: currentExam.maxScore || 10,
     subject: currentExam.subject,
     ...studentInfo,
     score: grading.score,
@@ -1905,11 +1948,11 @@ function startResultPolling(resultId, examCode, studentResult) {
 
 function notifyResultReady(r) {
   const waUrl = makeWhatsAppUrl(r);
-  const msg = `🎯 Tu nota: ${r.score}/10 — ${r.grade || ''}`;
+  const msg = `🎯 Tu nota: ${r.score}/${getMax(r)} — ${r.grade || ''}`;
   toast(msg, 8000);
   if (!('Notification' in window) || Notification.permission !== 'granted') return;
   const n = new Notification('📋 ExamIA - Resultado listo', {
-    body: r.name + ' — Nota: ' + r.score + '/10 — ' + (r.grade || ''),
+    body: r.name + ' — Nota: ' + r.score + '/' + getMax(r) + ' — ' + (r.grade || ''),
     icon: 'icon-192.png',
     tag: 'result-' + r.id,
     requireInteraction: true
@@ -1923,7 +1966,7 @@ function notifyResultReady(r) {
     navigator.serviceWorker.controller.postMessage({
       type: 'show-result',
       title: '📋 ExamIA - Resultado listo',
-      body: r.name + ' — Nota: ' + r.score + '/10',
+      body: r.name + ' — Nota: ' + r.score + '/' + getMax(r),
       whatsappUrl: waUrl
     });
   }
@@ -1935,7 +1978,7 @@ function makeWhatsAppUrl(r) {
     '',
     '👤 ' + (r.name || '—'),
     '🏫 ' + (r.escuela || '—'),
-    '📊 Nota: *' + r.score + '/10*',
+    '📊 Nota: *' + r.score + '/' + getMax(r) + '*',
     '🏅 ' + (r.grade || '—'),
     '',
     '📝 *Respuestas:*'
@@ -1994,7 +2037,7 @@ function renderMisNotas() {
         <div style="font-size:11px; color:var(--muted);">${date}</div>
         <div style="font-size:12px; margin-top:4px;">
           ${hasScore
-            ? `<span style="color:var(--success); font-weight:700;">✅ Nota: ${r.score.toFixed(1)}/10 — ${r.grade || ''}</span>`
+            ? `<span style="color:var(--success); font-weight:700;">✅ Nota: ${fmtScore(r.score)}/${getMax(r)} — ${r.grade || ''}</span>`
             : `<span style="color:var(--warn);">⏳ En espera...</span>`
           }
         </div>
@@ -2199,7 +2242,7 @@ async function renderResults() {
               <td>${r.municipio}</td>
               <td>${r.escuela || 'N/A'}</td>
               <td>${r.numero}</td>
-              <td><strong style="color:${r.score>=7?'var(--success)':r.score>=5?'var(--warn)':'var(--danger)'};">${r.score?.toFixed(1)||'—'}</strong></td>
+              <td><strong style="color:${scoreColor(r)};">${r.score != null ? fmtScore(r.score) + '/' + getMax(r) : '—'}</strong></td>
               <td><button class="btn btn-danger btn-sm" onclick="deleteStudentResult(${i})" style="padding:2px 8px; font-size:11px;">🗑️ Borrar</button></td>
             </tr>
           `).join('')}
@@ -2260,26 +2303,9 @@ async function renderAnalysis() {
           <div style="font-size:12px; color:var(--muted); margin-top:4px;">${r.examTitle} · ${r.subject}</div>
         </div>
         <div style="text-align:right;">
-          <div style="font-size:14px; font-weight:700; color:${r.score>=7?'var(--success)':r.score>=5?'var(--warn)':'var(--danger)'};">Nota: ${r.score?.toFixed(1)||'—'}</div>
+          <div style="font-size:14px; font-weight:700; color:${scoreColor(r)};">Nota: ${r.score != null ? fmtScore(r.score) + '/' + getMax(r) : '—'}</div>
           ${r.score == null ? `<button class="btn btn-accent btn-sm" style="margin-top:4px;" onclick="gradeExamWithAI(${r.id})">🤖 Calificar con IA</button>` : `<button class="btn btn-accent btn-sm" style="margin-top:4px;" onclick="window.open(makeWhatsAppUrl(allResults.find(x=>x.id===${r.id})),'_blank')">📤 WhatsApp</button>`}
-          <select id="grade-${r.id}" onchange="updateGrade(${r.id}, this.value)" style="margin-top:4px; font-size:12px;">
-            <option value="">— Cambiar nota —</option>
-            <option value="10">10</option>
-            <option value="9.5">9.5</option>
-            <option value="9">9</option>
-            <option value="8.5">8.5</option>
-            <option value="8">8</option>
-            <option value="7.5">7.5</option>
-            <option value="7">7</option>
-            <option value="6.5">6.5</option>
-            <option value="6">6</option>
-            <option value="5">5</option>
-            <option value="4">4</option>
-            <option value="3">3</option>
-            <option value="2">2</option>
-            <option value="1">1</option>
-            <option value="0">0</option>
-          </select>
+          <input type="number" min="0" max="${getMax(r)}" step="0.5" placeholder="Cambiar nota (0-${getMax(r)})" onchange="updateGrade(${r.id}, this.value)" style="margin-top:4px; font-size:12px; width:160px;">
         </div>
       </div>
       <div style="background:var(--paper); border-radius:8px; padding:12px; margin-bottom:12px;">
@@ -2357,8 +2383,12 @@ async function updateGrade(resultId, newScore) {
   if (!result) { toast('❌ Resultado no encontrado'); return; }
   
   // Actualizar objeto
-  result.score = parseFloat(newScore);
-  result.grade = newScore >= 7 ? 'Excelente' : newScore >= 5 ? 'Muy Bien' : newScore >= 3 ? 'Bien' : newScore >= 1 ? 'Regular' : 'Insuficiente';
+  const val = parseFloat(newScore);
+  const max = getMax(result);
+  if (isNaN(val) || val < 0 || val > max) { toast('⚠️ La nota debe estar entre 0 y ' + max); renderAnalysis(); return; }
+  result.score = val;
+  result.maxScore = max;
+  result.grade = gradeLabelFor(val, max);
   
   // Guardar en la nube
   const config = getCloudConfig();
@@ -2406,6 +2436,7 @@ async function gradeExamWithAI(resultId) {
     
     // Actualizar resultado
     result.score = grading.score;
+    result.maxScore = grading.maxScore;
     result.grade = grading.grade;
     result.summary = grading.summary;
     result.feedback = grading.feedback;
@@ -2433,6 +2464,7 @@ function exportExcel() {
     'Código': r.examCode, 'Examen': r.examTitle, 'Materia': r.subject,
     'Nombre': r.name, 'Escuela': r.escuela || '', 'Municipio': r.municipio, 'Provincia': r.provincia,
     'Grupo': r.grupo, '#': r.numero, 'Nota': r.score != null ? r.score : '',
+    'Sobre': getMax(r),
     'Calificación': r.grade, 'Resumen': r.summary,
     ...Object.fromEntries(r.answers.map((a, i) => ['Respuesta P'+(i+1), a.answer || a])),
     'Fecha': new Date(r.submittedAt).toLocaleString('es')
