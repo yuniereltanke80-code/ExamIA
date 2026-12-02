@@ -1,0 +1,48 @@
+
+name: Compilar ExamIA APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Extraer proyecto Android
+        run: |
+          if [ ! -f "ExamIA-Android-nativo-modificado.zip" ]; then
+            echo "Falta el ZIP del proyecto"
+            exit 1
+          fi
+          mkdir -p /tmp/examia
+          unzip -q ExamIA-Android-nativo-modificado.zip -d /tmp/examia
+          cp -a /tmp/examia/ExamIA-main/. .
+
+      - name: Preparar Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Compilar APK
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ExamIA.apk
+
+      - name: Publicar APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete apk-latest --yes --cleanup-tag || true
+          gh release create apk-latest ExamIA.apk \
+            --title "ExamIA APK" \
+            --notes "APK compilado automaticamente" \
+            --prerelease
+            
