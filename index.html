@@ -354,8 +354,15 @@
         <input type="text" id="q-options" placeholder="Ej: A) Opción 1, B) Opción 2, C) Opción 3, D) Opción 4">
       </div>
       <div class="field">
-        <label>Clave de calificación (Opcional)</label>
-        <textarea id="exam-key" placeholder="Instrucciones específicas para la IA o claves de respuesta correctas..."></textarea>
+        <label>Clave / orden para la IA (Opcional)</label>
+        <textarea id="exam-key" placeholder="Escribe aquí la clave y las órdenes que la IA debe ejecutar al calificar. Ej: P1 vale 30 pts, P2 vale 70 pts. Si falta el procedimiento, descuenta la mitad."></textarea>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; align-items:center;">
+          <button type="button" class="btn btn-ghost btn-sm" onclick="saveOrder()">💾 Guardar orden</button>
+          <select id="saved-orders" onchange="loadOrder(this.value)" style="flex:1; min-width:150px; padding:8px; border:1.5px solid var(--border); border-radius:8px; font-family:var(--font); font-size:13px;">
+            <option value="">📂 Órdenes guardadas...</option>
+          </select>
+          <button type="button" class="btn btn-danger btn-sm" onclick="deleteOrder()" title="Borrar la orden seleccionada">🗑️</button>
+        </div>
       </div>
       <button class="btn btn-accent btn-sm" onclick="addQuestion()">➕ Agregar pregunta</button>
     </div>
@@ -712,6 +719,7 @@ function goTeacher() {
   }
   showScreen('screen-teacher');
   document.getElementById('topbar-sub').textContent = 'Panel del Profesor';
+  renderOrders();
   renderActiveExams();
   renderResults();
 }
@@ -1724,16 +1732,69 @@ function gradeLabelFor(score, max) {
 function normalizeGrading(g, maxScore, ptsPerQuestion, n) {
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const round2 = v => Math.round(v * 100) / 100;
-  const fb = (Array.isArray(g.feedback) ? g.feedback : []).map(f => ({
-    ...f,
-    pts_max: ptsPerQuestion,
-    pts_earned: round2(clamp(Number(f.pts_earned) || 0, 0, ptsPerQuestion))
-  }));
+  let fb = Array.isArray(g.feedback) ? g.feedback : [];
   let score = Number(g.score);
-  if (fb.length === n) score = fb.reduce((s, f) => s + f.pts_earned, 0);
+  if (fb.length === n) {
+    fb = fb.map(f => {
+      let pm = Number(f.pts_max);
+      if (!(pm > 0)) pm = ptsPerQuestion;
+      return { ...f, pts_max: pm, pts_earned: clamp(Number(f.pts_earned) || 0, 0, pm) };
+    });
+    const sumMax = fb.reduce((s, f) => s + f.pts_max, 0);
+    if (Math.abs(sumMax - maxScore) > 0.01) {
+      const k = maxScore / sumMax;
+      fb = fb.map(f => ({ ...f, pts_max: f.pts_max * k, pts_earned: f.pts_earned * k }));
+    }
+    fb = fb.map(f => ({ ...f, pts_max: round2(f.pts_max), pts_earned: round2(f.pts_earned) }));
+    score = fb.reduce((s, f) => s + f.pts_earned, 0);
+  } else {
+    fb = fb.map(f => ({ ...f, pts_max: ptsPerQuestion, pts_earned: round2(clamp(Number(f.pts_earned) || 0, 0, ptsPerQuestion)) }));
+  }
   if (!isFinite(score)) score = 0;
   score = round2(clamp(score, 0, maxScore));
   return { ...g, score, maxScore, grade: gradeLabelFor(score, maxScore), feedback: fb };
+}
+
+// ── ÓRDENES GUARDADAS PARA LA IA ──
+function getOrders() {
+  try { return JSON.parse(localStorage.getItem('examia_ordenes') || '[]'); } catch (e) { return []; }
+}
+function renderOrders() {
+  const sel = document.getElementById('saved-orders');
+  if (!sel) return;
+  sel.innerHTML = '<option value="">📂 Órdenes guardadas...</option>' +
+    getOrders().map((o, i) => '<option value="' + i + '">' + String(o.name).replace(/</g, '&lt;') + '</option>').join('');
+}
+function saveOrder() {
+  const text = document.getElementById('exam-key').value.trim();
+  if (!text) { toast('⚠️ Escribe primero la orden o clave'); return; }
+  const name = (prompt('Nombre para guardar esta orden:', text.slice(0, 30)) || '').trim();
+  if (!name) return;
+  const list = getOrders();
+  const i = list.findIndex(o => o.name === name);
+  if (i >= 0) list[i].text = text; else list.push({ name, text });
+  localStorage.setItem('examia_ordenes', JSON.stringify(list));
+  renderOrders();
+  document.getElementById('saved-orders').value = String(i >= 0 ? i : list.length - 1);
+  toast('✅ Orden guardada: ' + name);
+}
+function loadOrder(idx) {
+  if (idx === '') return;
+  const o = getOrders()[parseInt(idx)];
+  if (!o) return;
+  document.getElementById('exam-key').value = o.text;
+  toast('📂 Orden cargada: ' + o.name);
+}
+function deleteOrder() {
+  const sel = document.getElementById('saved-orders');
+  if (!sel || sel.value === '') { toast('⚠️ Selecciona una orden guardada'); return; }
+  const list = getOrders();
+  const o = list[parseInt(sel.value)];
+  if (!o || !confirm('¿Borrar la orden "' + o.name + '"?')) return;
+  list.splice(parseInt(sel.value), 1);
+  localStorage.setItem('examia_ordenes', JSON.stringify(list));
+  renderOrders();
+  toast('🗑️ Orden borrada');
 }
 
 async function submitExam() {
@@ -1793,16 +1854,15 @@ async function gradeWithGemini(answers, exam) {
 
   const maxScore = Number(exam.maxScore) > 0 ? Number(exam.maxScore) : 10;
   const ptsPerQuestion = Number((maxScore / answers.length).toFixed(2));
-  const keyInfo = exam.key ? '\n\nIMPORTANTE - CLAVE DE CALIFICACIÓN OBLIGATORIA:\n' + 
-  'EVALÚA ESTRICTAMENTE BASÁNDOTE EN ESTA CLAVE:\n' + exam.key + 
-  '\nSi la respuesta del estudiante no cumple con los puntos clave indicados en esta clave, penaliza los puntos correspondientes.' : '';
+  const keyInfo = exam.key ? '\n\nÓRDENES DEL PROFESOR (OBLIGATORIAS: EJECÚTALAS AL PIE DE LA LETRA):\n' + exam.key +
+  '\n\nEstas órdenes tienen PRIORIDAD sobre cualquier criterio tuyo. Si indican cuántos puntos vale cada pregunta, usa ESOS puntos en lugar del reparto igual (la suma debe dar la puntuación total). Si indican cómo calificar, penalizar o bonificar, aplícalo exactamente. Si la respuesta no cumple la clave, descuenta los puntos correspondientes.' : '';
   
   const prompt = 'Eres un profesor experto y riguroso. Califica este examen de "' + exam.subject + '". ' +
   'EXAMEN: ' + exam.title + '. ' +
   'INSTRUCCIONES: ' + (exam.instructions || 'Ninguna') + '.' + 
   keyInfo + '\n\n' +
-  'Cada pregunta vale ' + ptsPerQuestion + ' puntos (total: ' + maxScore + ' puntos).\n\n' +
-  'REGLAS DE PUNTUACIÓN: la nota final DEBE estar entre 0 y ' + maxScore + ' puntos (la escala de este examen es de ' + maxScore + ' puntos) y los puntos de cada pregunta entre 0 y ' + ptsPerQuestion + '. No uses otra escala.\n\n' +
+  'Por defecto cada pregunta vale ' + ptsPerQuestion + ' puntos (total: ' + maxScore + ' puntos).\n\n' +
+  'REGLAS DE PUNTUACIÓN: la nota final DEBE estar entre 0 y ' + maxScore + ' puntos (la escala de este examen es de ' + maxScore + ' puntos) y los puntos de cada pregunta entre 0 y su valor máximo (pts_max). La suma de todos los pts_max debe ser exactamente ' + maxScore + '. No uses otra escala.\n\n' +
   'RESPUESTAS DEL ESTUDIANTE:\n' + answers.map((a, i) => 'Pregunta ' + (i+1) + ': ' + a.question + '\nEstado: ' + (a.skipped ? 'NO RESPONDIDA' : 'RESPONDIDA') + '\nRespuesta: ' + a.answer).join('\n\n') + '\n\n' +
   'Devuelve SOLO JSON válido con este formato:\n{"score": numero_0_a_' + maxScore + ', "grade": "Excelente|Muy Bien|Bien|Regular|Insuficiente", "summary": "resumen general", "feedback": [{"question": 1, "pts_earned": numero, "pts_max": ' + ptsPerQuestion + ', "comment": "comentario detallado basado en la clave"}]}';
 
@@ -1811,7 +1871,7 @@ async function gradeWithGemini(answers, exam) {
     res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent?key=' + apiKey, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.2, maxOutputTokens: 2000 } })
+      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.2, maxOutputTokens: 4096 } })
     });
   } catch(e) { throw new Error('Error de red: ' + e.message); }
 
@@ -2611,7 +2671,7 @@ function restoreDraft() {
 // ── INIT ──
 window.addEventListener('load', () => {
   // Forzar recarga si hay versión nueva (rompe caché del SW)
-  const APP_VER = '2';
+  const APP_VER = '3';
   const oldVer = localStorage.getItem('examia_ver');
   if (oldVer && oldVer !== APP_VER) {
     localStorage.setItem('examia_ver', APP_VER);
