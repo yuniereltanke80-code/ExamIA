@@ -1,0 +1,30 @@
+name: Compilar APK
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sincronizar copia sin conexion
+        run: |
+          cp index.html app/src/main/assets/ExamIA.html
+          cp index.html ExamIA.html
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git add -A
+          git diff --cached --quiet || (git commit -m "Sincronizar ExamIA.html con index.html" && git push)
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: chmod +x gradlew
+      - run: ./gradlew assembleDebug
+      - name: Publicar APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk ExamIA.apk
+          gh release delete apk-latest --yes --cleanup-tag || true
+          gh release create apk-latest ExamIA.apk --title "ExamIA APK" --notes "APK compilado automaticamente" --prerelease
