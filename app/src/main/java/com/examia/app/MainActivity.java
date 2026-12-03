@@ -11,7 +11,14 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.content.ContentValues;
 import android.content.Intent;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import android.net.Uri;
 import android.widget.Button;
 import android.widget.Toast;
@@ -25,6 +32,8 @@ public class MainActivity extends Activity {
     private static final String APP_URL = "https://yuniereltanke80-code.github.io/ExamIA/";
     private static final String PROGRAM_NAME = "ExamIA";
     private static final String FALLBACK_URL = "file:///android_asset/ExamIA.html";
+    private static final int FILE_REQ = 1001;
+    private ValueCallback<Uri[]> fileCallback;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -122,12 +131,93 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (fileCallback != null) fileCallback.onReceiveValue(null);
+                fileCallback = callback;
+                try {
+                    Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    String[] acc = params.getAcceptTypes();
+                    boolean images = acc != null && acc.length > 0 && acc[0] != null && acc[0].startsWith("image");
+                    intent.setType(images ? "image/*" : "*/*");
+                    startActivityForResult(intent, FILE_REQ);
+                } catch (Exception e) {
+                    fileCallback = null;
+                    return false;
+                }
+                return true;
+            }
+
+            @Override
             public void onPermissionRequest(final PermissionRequest request) {
                 runOnUiThread(() -> request.grant(request.getResources()));
             }
         });
 
+        webView.addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
+
         webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+    }
+
+    // ── Puente JS: guardar y compartir archivos (.json) desde la app ──
+    public class AndroidBridge {
+        @JavascriptInterface
+        public void saveFile(String name, String content, String mime) {
+            final Uri uri = writeToDownloads(name, content, mime);
+            final String msg = uri != null ? "Guardado en Descargas: " + name : "No se pudo guardar el archivo";
+            runOnUiThread(() -> Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show());
+        }
+
+        @JavascriptInterface
+        public void shareFile(String name, String content, final String mime) {
+            final Uri uri = writeToDownloads(name, content, mime);
+            final String title = "Compartir " + name;
+            runOnUiThread(() -> {
+                if (uri == null) {
+                    Toast.makeText(MainActivity.this, "No se pudo preparar el archivo", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                Intent send = new Intent(Intent.ACTION_SEND);
+                send.setType(mime);
+                send.putExtra(Intent.EXTRA_STREAM, uri);
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(Intent.createChooser(send, title));
+            });
+        }
+    }
+
+    private Uri writeToDownloads(String name, String content, String mime) {
+        try {
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Downloads.DISPLAY_NAME, name);
+            values.put(MediaStore.Downloads.MIME_TYPE, mime);
+            values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+            Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) return null;
+            try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                if (os == null) return null;
+                os.write(content.getBytes(StandardCharsets.UTF_8));
+            }
+            return uri;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == FILE_REQ) {
+            if (fileCallback != null) {
+                Uri[] results = null;
+                if (resultCode == RESULT_OK && data != null) {
+                    results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+                }
+                fileCallback.onReceiveValue(results);
+                fileCallback = null;
+            }
+            return;
+        }
+        super.onActivityResult(requestCode, resultCode, data);
     }
 
     @Override
