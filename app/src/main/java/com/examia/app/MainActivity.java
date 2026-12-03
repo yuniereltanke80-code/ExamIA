@@ -162,46 +162,52 @@ public class MainActivity extends Activity {
     // ── Puente JS: guardar y compartir archivos (.json) desde la app ──
     public class AndroidBridge {
         @JavascriptInterface
-        public void saveFile(String name, String content, String mime) {
-            final Uri uri = writeToDownloads(name, content, mime);
-            final String msg = uri != null ? "Guardado en Descargas: " + name : "No se pudo guardar el archivo";
-            runOnUiThread(() -> Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show());
+        public String saveFile(String name, String content, String mime) {
+            try {
+                String finalName = cleanName(name);
+                writeToDownloads(finalName, content, mime);
+                return "OK:" + finalName;
+            } catch (Exception e) {
+                return "ERR:" + e.getClass().getSimpleName() + " " + e.getMessage();
+            }
         }
 
         @JavascriptInterface
-        public void shareFile(String name, String content, final String mime) {
-            final Uri uri = writeToDownloads(name, content, mime);
-            final String title = "Compartir " + name;
-            runOnUiThread(() -> {
-                if (uri == null) {
-                    Toast.makeText(MainActivity.this, "No se pudo preparar el archivo", Toast.LENGTH_LONG).show();
-                    return;
-                }
-                Intent send = new Intent(Intent.ACTION_SEND);
-                send.setType(mime);
-                send.putExtra(Intent.EXTRA_STREAM, uri);
-                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                startActivity(Intent.createChooser(send, title));
-            });
+        public String shareFile(String name, String content, final String mime) {
+            try {
+                final String finalName = cleanName(name);
+                final Uri uri = writeToDownloads(finalName, content, mime);
+                runOnUiThread(() -> {
+                    Intent send = new Intent(Intent.ACTION_SEND);
+                    send.setType(mime);
+                    send.putExtra(Intent.EXTRA_STREAM, uri);
+                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(Intent.createChooser(send, "Compartir " + finalName));
+                });
+                return "OK:" + finalName;
+            } catch (Exception e) {
+                return "ERR:" + e.getClass().getSimpleName() + " " + e.getMessage();
+            }
         }
     }
 
-    private Uri writeToDownloads(String name, String content, String mime) {
-        try {
-            ContentValues values = new ContentValues();
-            values.put(MediaStore.Downloads.DISPLAY_NAME, name);
-            values.put(MediaStore.Downloads.MIME_TYPE, mime);
-            values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
-            Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-            if (uri == null) return null;
-            try (OutputStream os = getContentResolver().openOutputStream(uri)) {
-                if (os == null) return null;
-                os.write(content.getBytes(StandardCharsets.UTF_8));
-            }
-            return uri;
-        } catch (Exception e) {
-            return null;
+    private String cleanName(String name) {
+        String n = name == null ? "" : name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_").trim();
+        return n.isEmpty() ? "examia.json" : n;
+    }
+
+    private Uri writeToDownloads(String name, String content, String mime) throws Exception {
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Downloads.DISPLAY_NAME, name);
+        values.put(MediaStore.Downloads.MIME_TYPE, mime);
+        values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+        Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+        if (uri == null) throw new Exception("MediaStore no creo el archivo");
+        try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+            if (os == null) throw new Exception("No se pudo abrir el archivo");
+            os.write(content.getBytes(StandardCharsets.UTF_8));
         }
+        return uri;
     }
 
     @Override
