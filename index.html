@@ -1816,7 +1816,12 @@ function withTimeout(p, ms) {
 }
 function saveTextFile(name, text, mime) {
   mime = mime || 'application/json';
-  if (window.AndroidBridge && AndroidBridge.saveFile) { AndroidBridge.saveFile(name, text, mime); return; }
+  if (window.AndroidBridge && AndroidBridge.saveFile) {
+    const r = String(AndroidBridge.saveFile(name, text, mime));
+    toast(r.indexOf('OK:') === 0 ? '✅ Guardado en la carpeta Descargas: ' + r.slice(3) : '❌ No se pudo guardar: ' + r.slice(4), 7000);
+    return;
+  }
+  if (/; wv\)/.test(navigator.userAgent)) { toast('⚠️ Esta versión de la app no puede guardar archivos. Instala el APK más reciente.', 7000); return; }
   const blob = new Blob([text], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -1826,7 +1831,12 @@ function saveTextFile(name, text, mime) {
 }
 async function shareTextFile(name, text, mime) {
   mime = mime || 'application/json';
-  if (window.AndroidBridge && AndroidBridge.shareFile) { AndroidBridge.shareFile(name, text, mime); return; }
+  if (window.AndroidBridge && AndroidBridge.shareFile) {
+    const r = String(AndroidBridge.shareFile(name, text, mime));
+    if (r.indexOf('OK:') !== 0) toast('❌ No se pudo compartir: ' + r.slice(4), 7000);
+    return;
+  }
+  if (/; wv\)/.test(navigator.userAgent)) { toast('⚠️ Esta versión de la app no puede compartir archivos. Instala el APK más reciente.', 7000); return; }
   try {
     const file = new File([text], name, { type: mime });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -1837,8 +1847,11 @@ async function shareTextFile(name, text, mime) {
   saveTextFile(name, text, mime);
   toast('📥 Archivo descargado. Envíalo por WhatsApp desde tu carpeta de Descargas.', 5000);
 }
+function safeName(s) {
+  return String(s || 'archivo').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w.-]+/g, '_').replace(/^_+|_+$/g, '');
+}
 function examFileName(exam) {
-  return 'Examen_' + exam.code + '_' + exam.title.replace(/\s+/g, '_') + '.json';
+  return 'Examen_' + safeName(exam.code) + '_' + safeName(exam.title) + '.json';
 }
 function examPublicCopy(exam) {
   // El archivo para estudiantes NO incluye la clave de calificación
@@ -1854,7 +1867,7 @@ function shareExamFile(code) {
 function shareMyResults() {
   const mine = allResults.filter(r => r.name === studentInfo.name && r.grupo === studentInfo.grupo);
   if (!mine.length) { toast('⚠️ No hay resultados para enviar'); return; }
-  shareTextFile('Resultados_' + studentInfo.name.replace(/\s+/g, '_') + '.json', JSON.stringify(mine, null, 2));
+  shareTextFile('Resultados_' + safeName(studentInfo.name) + '.json', JSON.stringify(mine, null, 2));
 }
 
 async function submitExam() {
@@ -2225,7 +2238,7 @@ function downloadMyResults() {
   const myResults = allResults.filter(r => r.name === studentInfo.name && r.grupo === studentInfo.grupo);
   if (!myResults.length) { toast('⚠️ No hay resultados para descargar'); return; }
   const data = JSON.stringify(myResults, null, 2);
-  saveTextFile('Resultados_' + studentInfo.name.replace(/\s+/g, '_') + '.json', data);
+  saveTextFile('Resultados_' + safeName(studentInfo.name) + '.json', data);
   localStorage.setItem('results', JSON.stringify(allResults));
   if (document.getElementById('results-container')) {
     renderResults();
@@ -2720,7 +2733,7 @@ function restoreDraft() {
 // ── INIT ──
 window.addEventListener('load', () => {
   // Forzar recarga si hay versión nueva (rompe caché del SW)
-  const APP_VER = '4';
+  const APP_VER = '5';
   const oldVer = localStorage.getItem('examia_ver');
   if (oldVer && oldVer !== APP_VER) {
     localStorage.setItem('examia_ver', APP_VER);
