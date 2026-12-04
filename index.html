@@ -393,6 +393,11 @@
         <input type="file" id="import-results-file" accept=".json" style="margin-bottom:8px; font-size:13px;">
         <button class="btn btn-ghost btn-sm" onclick="importResults()">📥 Importar Resultados</button>
       </div>
+      <div style="margin-bottom:12px; padding:10px; border:1.5px dashed var(--accent); border-radius:10px;">
+        <div style="font-size:12px; font-weight:700; color:var(--primary); margin-bottom:6px;">📋 Importar resultados pegando el texto (EXAMIARES1:...)</div>
+        <textarea id="import-results-text" rows="3" placeholder="Pega aquí el texto que te envió el estudiante..." style="width:100%; padding:8px; border:1.5px solid var(--border); border-radius:8px; font-family:var(--mono); font-size:11px;"></textarea>
+        <button class="btn btn-accent btn-sm" onclick="importResultsText()" style="margin-top:6px;">📥 Importar texto</button>
+      </div>
       <div id="results-container">
         <div class="empty"><div class="icon">📈</div><p>Aún no hay resultados</p></div>
       </div>
@@ -462,6 +467,12 @@
       <button class="btn btn-warn btn-sm" onclick="studentImportExam()">📤 Importar</button>
     </div>
     <div id="import-status" style="font-size:12px; color:var(--muted); margin-top:8px;"></div>
+  </div>
+  <div class="card" style="border:2px dashed var(--accent); background:#f0fffd;">
+    <div class="card-title">📋 Importar examen pegando el texto</div>
+    <p style="font-size:13px; color:var(--muted); margin-bottom:8px;">Si tu profesor te envió un texto que empieza con <strong>EXAMIA1:</strong>, cópialo y pégalo aquí:</p>
+    <textarea id="student-import-text" rows="3" placeholder="Pega aquí el texto del examen..." style="width:100%; padding:10px; border:1.5px solid var(--border); border-radius:8px; font-family:var(--mono); font-size:11px;"></textarea>
+    <button class="btn btn-accent btn-sm" onclick="studentImportText()" style="margin-top:8px;">📥 Importar texto</button>
   </div>
 
   <div class="card">
@@ -552,6 +563,7 @@
       ✅ Tus respuestas han sido registradas.<br>
       <strong>Descarga tus resultados</strong> para enviarlos a tu profesor.
     </div>
+    <button class="btn btn-accent btn-sm btn-block" onclick="copyMyResultsText()" style="margin-top:10px;">📋 Copiar resultados como texto</button>
     <button class="btn btn-primary btn-sm btn-block" onclick="shareMyResults()" style="margin-top:10px;">📤 Enviar archivo de resultados al profesor</button>
     <button class="btn btn-success btn-sm btn-block" onclick="downloadMyResults()" style="margin-top:10px;">
       📥 Descargar Mis Resultados (.json)
@@ -745,6 +757,7 @@ function goProfile() {
     <p style="margin-top:6px;"><strong>API Key:</strong> ${getApiKey() ? '✅ Configurada' : '❌ No configurada'}</p>
     <p style="margin-top:6px;"><strong>Exámenes:</strong> ${Object.keys(publishedExams).length} publicados</p>
     <p style="margin-top:6px;"><strong>Resultados:</strong> ${allResults.length} guardados</p>
+    <p style="margin-top:6px;"><strong>Versión:</strong> 6 · ${window.AndroidBridge ? "App Android (APK)" : "Navegador / app web"}</p>
   `;
 
   const isAdmin = auth.role === 'admin';
@@ -1391,6 +1404,8 @@ function showShareModal(code, exam, cloudOk) {
         <button class="btn btn-primary btn-sm" style="flex:1;" onclick="shareExamFile('${code}')">📤 Compartir archivo</button>
         <button class="btn btn-ghost btn-sm" style="flex:1;" onclick="downloadExamJSON('${code}')">📥 Guardar en mi dispositivo</button>
       </div>
+      <div style="margin-top:8px;"><button class="btn btn-accent btn-sm btn-block" onclick="copyExamText('${code}')">📋 Copiar examen como texto (para pegar en WhatsApp)</button>
+      </div>
     </div>`;
 
   document.getElementById('modal-title').textContent = '🎉 Examen Publicado';
@@ -1462,6 +1477,7 @@ async function renderActiveExams() {
       </div>
        <div class="btn-row">
         <button class="btn btn-ghost btn-sm" onclick="copyCode('${e.code}')">📋 Copiar código</button>
+        <button class="btn btn-accent btn-sm" onclick="copyExamText('${e.code}')">📋 Copiar como texto</button>
         <button class="btn btn-primary btn-sm" onclick="shareExamFile('${e.code}')">📤 Compartir archivo</button>
         <button class="btn btn-primary btn-sm" onclick="downloadExamJSON('${e.code}')">📥 Descargar JSON</button>
         <button class="btn btn-success btn-sm" onclick="showShareLinkModal('${e.code}')">🔗 Enviar Link</button>
@@ -1827,7 +1843,7 @@ function saveTextFile(name, text, mime) {
   const a = document.createElement('a');
   a.href = url; a.download = name;
   document.body.appendChild(a); a.click(); document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 async function shareTextFile(name, text, mime) {
   mime = mime || 'application/json';
@@ -1868,6 +1884,88 @@ function shareMyResults() {
   const mine = allResults.filter(r => r.name === studentInfo.name && r.grupo === studentInfo.grupo);
   if (!mine.length) { toast('⚠️ No hay resultados para enviar'); return; }
   shareTextFile('Resultados_' + safeName(studentInfo.name) + '.json', JSON.stringify(mine, null, 2));
+}
+
+// ── CANAL POR TEXTO: copiar y pegar (funciona sin archivos, sin VPN) ──
+function toB64(obj) { return btoa(unescape(encodeURIComponent(JSON.stringify(obj)))); }
+function fromB64(str) { return JSON.parse(decodeURIComponent(escape(atob(str)))); }
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch (e) {}
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch (e) { return false; }
+}
+function showTextModal(title, text) {
+  document.getElementById('modal-title').textContent = title;
+  document.getElementById('modal-body').innerHTML =
+    '<p style="margin-bottom:8px;">No se pudo copiar automáticamente. Mantén presionado el texto, elige "Seleccionar todo" y "Copiar":</p>' +
+    '<textarea readonly id="modal-text-copy" rows="6" style="width:100%; font-family:var(--mono); font-size:11px; padding:8px; border:1.5px solid var(--border); border-radius:8px;"></textarea>';
+  document.getElementById('modal-text-copy').value = text;
+  document.getElementById('modal-ok').textContent = 'Cerrar';
+  document.getElementById('modal-ok').onclick = closeModal;
+  document.getElementById('modal').classList.add('open');
+}
+async function copyAndNotify(text, title, okMsg) {
+  const ok = await copyText(text);
+  if (ok) toast(okMsg, 6000); else showTextModal(title, text);
+}
+function copyExamText(code) {
+  const exam = publishedExams[code];
+  if (!exam) { toast('❌ Examen no encontrado'); return; }
+  copyAndNotify('EXAMIA1:' + toB64(examPublicCopy(exam)) + '~', 'Texto del examen', '📋 Copiado. Pégalo en WhatsApp y envíalo a tus estudiantes.');
+}
+function copyMyResultsText() {
+  const mine = allResults.filter(r => r.name === studentInfo.name && r.grupo === studentInfo.grupo);
+  if (!mine.length) { toast('⚠️ No hay resultados para copiar'); return; }
+  copyAndNotify('EXAMIARES1:' + toB64(mine) + '~', 'Texto de resultados', '📋 Copiado. Pégalo en un mensaje para tu profesor.');
+}
+function decodeExamiaText(raw, prefix) {
+  const t = String(raw || '');
+  const i = t.indexOf(prefix);
+  if (i < 0) throw new Error('no es un texto de ExamIA');
+  let rest = t.slice(i + prefix.length);
+  const end = rest.indexOf('~');
+  rest = end >= 0 ? rest.slice(0, end) : (rest.match(/^[A-Za-z0-9+\/=]+/) || [''])[0];
+  return fromB64(rest.replace(/\s+/g, ''));
+}
+function importExamObject(exam) {
+  if (!exam || !exam.code || !exam.title || !exam.questions) { toast('❌ Examen inválido'); return false; }
+  publishedExams[exam.code] = exam;
+  localStorage.setItem('exams', JSON.stringify(publishedExams));
+  document.getElementById('import-status').innerHTML = '<span style="color:var(--success);">✅ Examen "' + exam.title + '" importado. Código: <strong>' + exam.code + '</strong></span>';
+  showAvailableExams();
+  toast('✅ Examen importado: ' + exam.code);
+  return true;
+}
+function studentImportText() {
+  const ta = document.getElementById('student-import-text');
+  try {
+    const exam = decodeExamiaText(ta.value, 'EXAMIA1:');
+    if (importExamObject(exam)) { ta.value = ''; document.getElementById('student-code').value = exam.code; }
+  } catch (e) { toast('❌ Texto inválido: ' + e.message, 5000); }
+}
+function mergeResults(arr) {
+  let count = 0;
+  arr.forEach(r => {
+    if (r && r.examCode && r.name && !allResults.find(x => x.id === r.id)) { allResults.push(r); count++; }
+  });
+  localStorage.setItem('results', JSON.stringify(allResults));
+  return count;
+}
+function importResultsText() {
+  const ta = document.getElementById('import-results-text');
+  try {
+    const data = decodeExamiaText(ta.value, 'EXAMIARES1:');
+    const n = mergeResults(Array.isArray(data) ? data : [data]);
+    ta.value = '';
+    renderResults();
+    toast('✅ ' + n + ' resultado(s) importado(s)');
+  } catch (e) { toast('❌ Texto inválido: ' + e.message, 5000); }
 }
 
 async function submitExam() {
@@ -2733,7 +2831,7 @@ function restoreDraft() {
 // ── INIT ──
 window.addEventListener('load', () => {
   // Forzar recarga si hay versión nueva (rompe caché del SW)
-  const APP_VER = '5';
+  const APP_VER = '6';
   const oldVer = localStorage.getItem('examia_ver');
   if (oldVer && oldVer !== APP_VER) {
     localStorage.setItem('examia_ver', APP_VER);
