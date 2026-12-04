@@ -15,6 +15,10 @@ jobs:
           git config user.email github-actions@users.noreply.github.com
           git add -A
           git diff --cached --quiet || (git commit -m "Sincronizar ExamIA.html con index.html" && git push)
+      - name: Firma fija del APK
+        run: |
+          mkdir -p ~/.android
+          echo "KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
